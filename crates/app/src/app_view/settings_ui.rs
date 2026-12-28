@@ -6,6 +6,7 @@ use jenkins_pipeline_core::config::StageConfig;
 
 use super::AppView;
 use crate::backend::Backend;
+use crate::icons;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -116,13 +117,23 @@ impl AppView {
                     .child(chain),
             )
             .child(v_flex().w_full().gap(px(8.)).mb(px(12.)).children(cards))
-            .child(h_flex().child(
-                button("add-stage", "＋ 添加环境", BtnKind::Ghost, false, false).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.add_stage(window, cx);
-                    }),
+            .child(
+                h_flex().child(
+                    button_with_icon(
+                        "add-stage",
+                        icons::plus(),
+                        "添加环境",
+                        BtnKind::Ghost,
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.add_stage(window, cx);
+                        },
+                    )),
                 ),
-            ))
+            )
             .into_any_element()
     }
 
@@ -237,34 +248,46 @@ impl AppView {
             .flex_shrink_0()
             .gap(px(1.))
             .child(
-                icon_button(format!("stage-up-{id}"), "↑", up_disabled, false, false).when(
-                    !up_disabled,
-                    |el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.move_stage(index, -1, window, cx);
-                        }))
-                    },
-                ),
+                icon_button(
+                    format!("stage-up-{id}"),
+                    icons::arrow_up(),
+                    up_disabled,
+                    false,
+                    false,
+                )
+                .when(!up_disabled, |el| {
+                    el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.move_stage(index, -1, window, cx);
+                    }))
+                }),
             )
             .child(
-                icon_button(format!("stage-down-{id}"), "↓", down_disabled, false, false).when(
-                    !down_disabled,
-                    |el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.move_stage(index, 1, window, cx);
-                        }))
-                    },
-                ),
+                icon_button(
+                    format!("stage-down-{id}"),
+                    icons::arrow_down(),
+                    down_disabled,
+                    false,
+                    false,
+                )
+                .when(!down_disabled, |el| {
+                    el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.move_stage(index, 1, window, cx);
+                    }))
+                }),
             )
             .child(
-                icon_button(format!("stage-delete-{id}"), "✕", probing, true, false).when(
-                    !probing,
-                    |el| {
-                        el.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.request_delete_stage(index, cx);
-                        }))
-                    },
-                ),
+                icon_button(
+                    format!("stage-delete-{id}"),
+                    icons::close(),
+                    probing,
+                    true,
+                    false,
+                )
+                .when(!probing, |el| {
+                    el.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.request_delete_stage(index, cx);
+                    }))
+                }),
             );
 
         let header = h_flex()

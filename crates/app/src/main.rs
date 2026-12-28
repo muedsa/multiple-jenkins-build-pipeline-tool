@@ -5,6 +5,7 @@
 
 mod app_view;
 mod backend;
+mod icons;
 mod platform;
 mod theme;
 mod widgets;
@@ -43,7 +44,7 @@ fn main() {
 
     let app_backend = backend.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::apply(cx);

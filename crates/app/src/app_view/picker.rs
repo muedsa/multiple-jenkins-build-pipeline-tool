@@ -4,6 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{AppView, Page};
+use crate::icons;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -148,7 +149,7 @@ impl AppView {
                     .child(message),
             )
             .child(
-                icon_button(close_id, "✕", false, false, false).on_click(cx.listener(
+                icon_button(close_id, icons::close(), false, false, false).on_click(cx.listener(
                     move |this, _: &ClickEvent, _window, cx| {
                         if is_error {
                             this.error = None;
@@ -292,7 +293,7 @@ impl AppView {
                     .px(px(2.))
                     .py(px(14.))
                     .child(if services.is_empty() {
-                        "还没有服务，先点「☁ 从 Jenkins 搜索」或「＋ 手动输入」把要发布的 Job 名加进来。"
+                        "还没有服务，先点「从 Jenkins 搜索」或「手动输入」把要发布的 Job 名加进来。"
                             .to_string()
                     } else {
                         "没有匹配的服务。".to_string()
@@ -318,30 +319,36 @@ impl AppView {
                     this.toggle_service(&name_toggle, cx);
                 }));
 
-            let side = h_flex()
-                .gap(px(1.))
-                .flex_shrink_0()
-                .child(
-                    icon_button(("svc-fav", *idx), "★", false, false, favorite).on_click(
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.toggle_favorite(&name_fav, window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    icon_button(("svc-edit", *idx), "✎", false, false, false).on_click(
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open_service_modal(Some(&service_for_edit), window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    icon_button(("svc-del", *idx), "✕", false, true, false).on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            this.request_delete_service(&name_del, cx);
-                        },
-                    )),
-                );
+            let side =
+                h_flex()
+                    .gap(px(1.))
+                    .flex_shrink_0()
+                    .child(
+                        icon_button(
+                            ("svc-fav", *idx),
+                            icons::star(favorite),
+                            false,
+                            false,
+                            favorite,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.toggle_favorite(&name_fav, window, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        icon_button(("svc-edit", *idx), icons::pencil(), false, false, false)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_service_modal(Some(&service_for_edit), window, cx);
+                            })),
+                    )
+                    .child(
+                        icon_button(("svc-del", *idx), icons::close(), false, true, false)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.request_delete_service(&name_del, cx);
+                            })),
+                    );
 
             let mut item = h_flex()
                 .w_full()
@@ -440,9 +447,10 @@ impl AppView {
                 }),
             )
             .child(
-                button(
+                button_with_icon(
                     "browse-remote",
-                    "☁ 从 Jenkins 搜索",
+                    icons::cloud(),
+                    "从 Jenkins 搜索",
                     BtnKind::Ghost,
                     false,
                     false,
@@ -452,17 +460,18 @@ impl AppView {
                 })),
             )
             .child(
-                button(
-                    "toggle-manual-add",
-                    if self.adding {
-                        "取消"
-                    } else {
-                        "＋ 手动输入"
-                    },
-                    BtnKind::Ghost,
-                    false,
-                    false,
-                )
+                if self.adding {
+                    button("toggle-manual-add", "取消", BtnKind::Ghost, false, false)
+                } else {
+                    button_with_icon(
+                        "toggle-manual-add",
+                        icons::plus(),
+                        "手动输入",
+                        BtnKind::Ghost,
+                        false,
+                        false,
+                    )
+                }
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                     this.adding = !this.adding;
                     cx.notify();
@@ -506,7 +515,7 @@ impl AppView {
                                     .text_size(px(12.5))
                                     .text_color(text_dim())
                                     .child(
-                                        "手输容易把 Job 名写错；用「☁ 从 Jenkins 搜索」能直接选到真实存在的 Job。",
+                                        "手输容易把 Job 名写错；用「从 Jenkins 搜索」能直接选到真实存在的 Job。",
                                     ),
                             ),
                     )

@@ -1,31 +1,33 @@
 //! 发布队列卡片、日志面板与底部完成汇总条。
 
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use jenkins_pipeline_core::notify::humanize_duration;
 use jenkins_pipeline_core::queue::{LogEntry, StageRun, StageStatus, Task};
 
 use super::{AppView, task_is_running};
+use crate::icons;
 use crate::theme::*;
 use crate::widgets::*;
 
-/// Jenkins Pipeline 阶段状态的中文文案、符号与配色。
-fn pipeline_stage_meta(status: &str) -> (String, &'static str, Rgba) {
+/// Jenkins Pipeline 阶段状态的图标与配色。
+fn pipeline_stage_meta(status: &str) -> (Icon, Rgba) {
     match status {
-        "SUCCESS" => ("成功".to_string(), "✓", ok()),
-        "IN_PROGRESS" => ("进行中".to_string(), "●", run()),
-        "FAILED" => ("失败".to_string(), "✕", bad()),
-        "ABORTED" => ("已中断".to_string(), "⊘", warn()),
-        "NOT_EXECUTED" => ("未执行".to_string(), "○", text_dim()),
-        "PAUSED_PENDING_INPUT" => ("等待确认".to_string(), "⏸", warn()),
-        other => (other.to_string(), "•", text_dim()),
+        "SUCCESS" => (icons::check(), ok()),
+        "IN_PROGRESS" => (icons::spinner(), run()),
+        "FAILED" => (icons::close(), bad()),
+        "ABORTED" => (icons::ban(), warn()),
+        "NOT_EXECUTED" => (icons::circle(), text_dim()),
+        "PAUSED_PENDING_INPUT" => (icons::pause(), warn()),
+        _ => (icons::ellipsis(), text_dim()),
     }
 }
 
 fn render_pipeline_strip(stage: &StageRun) -> AnyElement {
     let mut spans: Vec<AnyElement> = Vec::new();
     for item in &stage.pipeline_stages {
-        let (label, mark, tone) = pipeline_stage_meta(&item.status);
+        let (icon, tone) = pipeline_stage_meta(&item.status);
         let current = stage.current_stage.as_deref() == Some(item.name.as_str());
         let mut span = div()
             .flex()
@@ -36,7 +38,7 @@ fn render_pipeline_strip(stage: &StageRun) -> AnyElement {
             .when(current, |el| {
                 el.text_color(text()).font_weight(FontWeight::SEMIBOLD)
             })
-            .child(div().font_family(MONO_FONT).text_color(tone).child(mark))
+            .child(icon.text_color(tone).size(px(11.)))
             .child(item.name.clone());
         if item.duration_secs > 0 {
             span = span.child(
@@ -45,7 +47,6 @@ fn render_pipeline_strip(stage: &StageRun) -> AnyElement {
                     .child(humanize_duration(item.duration_secs)),
             );
         }
-        let _ = label;
         spans.push(span.into_any_element());
     }
     div()
@@ -117,7 +118,12 @@ fn render_stage_row(stage: &StageRun) -> AnyElement {
                 .text_color(accent())
                 .cursor_pointer()
                 .hover(|style| style.text_color(rgb(0x8fb8ff)).underline())
-                .child("日志 ↗")
+                .child(
+                    h_flex()
+                        .gap(px(3.))
+                        .child("日志")
+                        .child(icons::external_link().size(px(11.))),
+                )
                 .on_click(move |_: &ClickEvent, _window, cx| {
                     cx.open_url(&url);
                 }),
@@ -164,20 +170,24 @@ impl AppView {
         let task_id_resend = task.id.clone();
 
         let action = if running {
-            icon_button(format!("task-cancel-{}", task.id), "⊘", busy, true, false).when(
-                !busy,
-                |el| {
-                    el.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.cancel_task(&task_id_cancel, cx);
-                    }))
-                },
+            icon_button(
+                format!("task-cancel-{}", task.id),
+                icons::ban(),
+                busy,
+                true,
+                false,
             )
+            .when(!busy, |el| {
+                el.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.cancel_task(&task_id_cancel, cx);
+                }))
+            })
         } else {
             let no_notification = task.notification.is_none();
             let disabled = busy || no_notification;
             icon_button(
                 format!("task-resend-{}", task.id),
-                "↻",
+                icons::resend(),
                 disabled,
                 false,
                 false,
@@ -504,7 +514,7 @@ impl AppView {
                         ),
                     )
                     .child(
-                        icon_button("result-close", "✕", false, false, false).on_click(
+                        icon_button("result-close", icons::close(), false, false, false).on_click(
                             cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 this.summary_dismissed = Some(dismiss_sig.clone());
                                 cx.notify();

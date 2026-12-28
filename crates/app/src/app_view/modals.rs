@@ -5,6 +5,7 @@ use gpui_kit::*;
 use jenkins_pipeline_core::jenkins::RemoteJob;
 
 use super::AppView;
+use crate::icons;
 use crate::theme::*;
 use crate::widgets::*;
 
@@ -89,12 +90,12 @@ impl AppView {
                 "添加服务"
             }))
             .child(
-                icon_button("service-modal-close", "✕", false, false, false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _window, cx| {
+                icon_button("service-modal-close", icons::close(), false, false, false).on_click(
+                    cx.listener(|this, _: &ClickEvent, _window, cx| {
                         this.service_modal = None;
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             );
 
         let mut card = modal_card()
@@ -138,10 +139,19 @@ impl AppView {
                             .child("构建参数（可选）"),
                     )
                     .child(
-                        button("add-param-btn", "＋ 添加参数", BtnKind::Ghost, false, false)
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        button_with_icon(
+                            "add-param-btn",
+                            icons::plus(),
+                            "添加参数",
+                            BtnKind::Ghost,
+                            false,
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
                                 this.add_param_row(window, cx);
-                            })),
+                            },
+                        )),
                     ),
             );
         if rows.is_empty() {
@@ -163,11 +173,18 @@ impl AppView {
                             .child(text_field(value_input, false)),
                     )
                     .child(
-                        icon_button(format!("param-del-{idx}"), "✕", false, true, false).on_click(
-                            cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        icon_button(
+                            format!("param-del-{idx}"),
+                            icons::close(),
+                            false,
+                            true,
+                            false,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
                                 this.remove_param_row(idx, cx);
-                            }),
-                        ),
+                            },
+                        )),
                     ),
             );
         }
@@ -248,12 +265,15 @@ impl AppView {
                     .child(muted(subtitle)),
             )
             .child(
-                icon_button("remote-modal-close", "✕", busy, false, false).when(!busy, |el| {
-                    el.on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.remote = None;
-                        cx.notify();
-                    }))
-                }),
+                icon_button("remote-modal-close", icons::close(), busy, false, false).when(
+                    !busy,
+                    |el| {
+                        el.on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.remote = None;
+                            cx.notify();
+                        }))
+                    },
+                ),
             );
 
         let search_disabled = loading || error.is_some();
@@ -410,11 +430,14 @@ impl AppView {
                 } else {
                     rgba(0x00000000)
                 })
-                .font_family(MONO_FONT)
-                .text_size(px(11.))
-                .line_height(px(11.))
                 .text_color(if is_picked { rgb(0xffffff) } else { text_dim() })
-                .when(is_picked || is_existing, |el| el.child("✓"));
+                .when(is_picked || is_existing, |el| {
+                    el.child(icons::check().size(px(11.)).text_color(if is_picked {
+                        rgb(0xffffff)
+                    } else {
+                        text_dim()
+                    }))
+                });
 
             let mut name_el = div()
                 .flex()

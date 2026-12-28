@@ -1,10 +1,12 @@
 //! 通用控件与样式助手，尽量还原旧版深色主题的观感。
 
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use jenkins_pipeline_core::queue::StageStatus;
 
+use crate::icons;
 use crate::theme::*;
 
 /// 横向排列并垂直居中。
@@ -49,15 +51,13 @@ pub enum BtnKind {
     Ghost,
 }
 
-/// 普通按钮。禁用时不挂 hover 效果，由调用方在可用时自行挂 `on_click`。
-pub fn button(
+/// 按钮外壳：只负责尺寸、配色、禁用态与 hover，不挂文字 / 图标。
+fn button_shell(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
     kind: BtnKind,
     disabled: bool,
     large: bool,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
     let base = h_flex()
         .id(id)
         .justify_center()
@@ -102,26 +102,52 @@ pub fn button(
             })
             .hover(move |style| style.bg(hover_bg).border_color(hover_border))
     }
-    .child(label)
 }
 
-/// 仅图标的透明小按钮（★ ✎ ✕ ↑ ↓ ⊘ ↻ 等）。
+/// 普通文字按钮。禁用时不挂 hover 效果，由调用方在可用时自行挂 `on_click`。
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: BtnKind,
+    disabled: bool,
+    large: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    button_shell(id, kind, disabled, large).child(label)
+}
+
+/// 带前置图标的文字按钮（例如「添加环境」「从 Jenkins 搜索」）。
+pub fn button_with_icon(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    label: impl Into<SharedString>,
+    kind: BtnKind,
+    disabled: bool,
+    large: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    button_shell(id, kind, disabled, large)
+        .child(icon.size(px(if large { 15. } else { 14. })))
+        .child(label)
+}
+
+/// 仅图标的透明小按钮（星标、编辑、关闭、上移、下移、取消、重发等）。
+/// 图标颜色继承按钮的 `text_color`，会随 hover / 选中状态一起变化。
 pub fn icon_button(
     id: impl Into<ElementId>,
-    glyph: impl Into<SharedString>,
+    icon: Icon,
     disabled: bool,
     danger: bool,
     active: bool,
 ) -> Stateful<Div> {
-    let glyph: SharedString = glyph.into();
     let base = h_flex()
         .id(id)
         .justify_center()
         .px(px(8.))
-        .py(px(4.))
+        .py(px(5.))
         .rounded(px(6.))
-        .text_size(px(14.))
-        .text_color(if active { warn() } else { text_dim() });
+        .text_color(if active { warn() } else { text_dim() })
+        .child(icon.size(px(15.)));
     let styled = if disabled {
         base.opacity(0.35).cursor_not_allowed()
     } else {
@@ -131,7 +157,7 @@ pub fn icon_button(
                 .text_color(if danger { bad() } else { text() })
         })
     };
-    styled.child(glyph)
+    styled
 }
 
 /// 文档里那种可点击的蓝色下划线文字按钮。
@@ -182,7 +208,7 @@ pub fn status_badge(status: StageStatus, small: bool) -> Div {
     } else {
         (px(9.), px(3.), px(12.))
     };
-    h_flex()
+    let mut badge = h_flex()
         .flex_shrink_0()
         .gap(px(5.))
         .rounded(px(999.))
@@ -192,8 +218,15 @@ pub fn status_badge(status: StageStatus, small: bool) -> Div {
         .text_color(fg)
         .px(px_val)
         .py(py_val)
-        .text_size(fs)
-        .child(status_label(status))
+        .text_size(fs);
+    if status == StageStatus::Running {
+        badge = badge.child(
+            icons::spinner()
+                .size(px(if small { 11. } else { 12. }))
+                .text_color(fg),
+        );
+    }
+    badge.child(status_label(status))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -300,13 +333,7 @@ pub fn checkbox_row(
         .border_color(if checked { accent() } else { border_strong() })
         .bg(if checked { accent() } else { rgba(0x00000000) })
         .when(checked, |el| {
-            el.child(
-                div()
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(11.))
-                    .line_height(px(11.))
-                    .child("✓"),
-            )
+            el.child(icons::check().size(px(11.)).text_color(rgb(0xffffff)))
         });
     let base = h_flex()
         .id(id)
@@ -340,13 +367,7 @@ pub fn checkbox_small(
         .border_color(if checked { accent() } else { border_strong() })
         .bg(if checked { accent() } else { rgba(0x00000000) })
         .when(checked, |el| {
-            el.child(
-                div()
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(10.))
-                    .line_height(px(10.))
-                    .child("✓"),
-            )
+            el.child(icons::check().size(px(10.)).text_color(rgb(0xffffff)))
         });
     h_flex()
         .id(id)
