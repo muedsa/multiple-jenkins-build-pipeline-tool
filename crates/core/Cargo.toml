@@ -1,0 +1,21 @@
+[package]
+name = "jenkins-pipeline-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "多 Jenkins 发布管道工具的核心逻辑：配置、Jenkins 客户端、发布队列、通知模板"
+
+[lib]
+name = "jenkins_pipeline_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+keyring.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }

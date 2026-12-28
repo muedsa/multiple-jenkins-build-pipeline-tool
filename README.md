@@ -9,7 +9,9 @@
 
 环境级数是**任意**的，想配几级配几级（如 `dev → sit → uat → prod`），数组顺序就是执行顺序。
 
-技术栈：Tauri 2 + React 19 + TypeScript + Vite 8，后端 Rust；只调 Jenkins 标准 REST API，
+技术栈：Rust + [GPUI](https://github.com/zed-industries/gpui)（通过 `gpui-kit` 引入 GPUI 及 `gpui-component` 输入控件）。
+整个程序是单个原生可执行文件，**不依赖 WebView2、Node.js 或前端框架**；在 Windows 上走 Direct3D 11 渲染、DirectWrite 文本渲染。
+项目结构是一个 Cargo 工作区：`crates/core` 是与界面无关的核心逻辑，`crates/app` 是 GPUI 桌面界面。只调 Jenkins 标准 REST API，
 实测对象是 **2.528.x**。代码里没有按 Jenkins 版本分支的逻辑，但其它版本未经实测。
 
 ---
@@ -17,23 +19,78 @@
 ## 快速开始
 
 ```bash
-pnpm install          # 装前端依赖（仓库用 pnpm，有 pnpm-lock.yaml）
-pnpm tauri dev        # 开发模式：自动拉起 Vite(1420) 并打开窗口
-pnpm tauri build      # 打包安装包
+cargo run -p jenkins-pipeline-app              # 开发运行（带控制台窗口，方便看日志）
+cargo test --workspace                         # 跑核心与界面层的测试
+cargo build --release -p jenkins-pipeline-app  # 构建 release，产物在 target/release/jenkins-pipeline-tool.exe
 ```
 
-要求：Rust 工具链（`cargo`）、Node.js、pnpm。Windows 上还需要 WebView2 ——
-打包配置用了 `downloadBootstrapper`，安装时自动下载；开发机一般已随 Edge 装好。
-`pnpm build` 会先跑 `tsc` 做类型检查，再过 Vite 打包。
+要求：Windows 10 / 11 x64，Rust 工具链（`x86_64-pc-windows-msvc`，需要 VS 的 C++ 链接器）。
+release 构建默认不显示控制台窗口，托盘建不起来等非致命错误会写到 stderr（在终端启动 release exe 时可见）。
 
-> 单实例互斥见「托盘、窗口与单实例」：`pnpm tauri dev` 起的那份和你已安装的副本
-> 算同一个程序，后启动的会被直接拦掉。
+> 单实例互斥见「托盘、窗口与单实例」：`cargo run` 起的那份和你已构建的副本算同一个程序，后启动的会被直接拦掉。
+
+---
+
+## 优化报告：从 Tauri + React 到 GPUI
+
+> 结论先说：**启动到可交互约快 43%，常驻私有内存降到旧版约 29%，进程从 7 个减到 1 个；但单文件 exe 体积约为旧版 2.1 倍，空闲 CPU 略高（约 1.4% vs 0.16% 单核）。发布任务本身的执行速度没有变化（两版共用同一份核心代码）。**
+
+### 测试环境与口径
+
+- **环境**：2026-12-28，Windows 10 企业版 22H2（19045，x64），Intel Core i5-10500（6 核 12 线程），23.7 GB 内存，Intel UHD Graphics 630；WebView2 Runtime 159.0.4402.78；rustc 1.101.0；GPUI 0.3.0（gpui-kit 1.1.0）。
+- **旧版**：`main` 分支 `26155e5`，用 `pnpm tauri build --no-bundle` 构建的 release exe（Tauri 2.12 / React 19 / Vite 8）。
+- **新版**：`gpui-refactor` 分支当前代码，用 `cargo build --release -p jenkins-pipeline-app` 构建。
+- **数据**：同一份合成配置：4 个环境（dev / sit / uat / prod）、60 个服务（12 个常用、8 个各带 2 个构建参数）、默认通知文案；**只读启动，不触发任何保存**。
+- **启动**：每次启动新进程，先热身 1 次，再正式跑 5 次取中位数。计时从 `Process.Start` 开始，每 20ms 用 Windows UIAutomation 轮询主窗口下是否出现「搜索服务名…」输入框（能操作即算就绪），同时记录主窗口句柄首次出现的时间。测的是**热启动**（系统文件缓存已热，未测重启后的冷启动）。
+- **内存 / 线程**：就绪后静置 6 秒，查询 `Win32_PerfFormattedData_PerfProc_Process`，按父进程链汇总整个进程树（旧版的 6 个 msedgewebview2 子进程都算进去）。「私有工作集」最接近任务管理器里看到的私有内存；「工作集合计」会把 WebView2 子进程之间共享的 DLL 页重复计入，只适合看趋势。
+- **空闲 CPU**：静置后连续 10 秒采样进程树的 `TotalProcessorTime` 增量，换算成**占单个核心的百分比**（不是整机百分比）。
+
+### 实测结果（5 轮中位数）
+
+| 指标 | 旧版 Tauri + React | 新版 GPUI | 变化 |
+| --- | --- | --- | --- |
+| 启动到「搜索服务名…」可交互 | 911.8 ms（846.4–942.9） | 517.0 ms（486.9–561.0） | **−394.8 ms（−43.3%）**，约 1.76× 更快 |
+| 主窗口首次出现 | 153.1 ms | 435.7 ms | +282.6 ms（旧版先出原生窗口，再等 WebView 内容） |
+| 常驻进程数 | 7（主进程 + 6 个 `msedgewebview2` 子进程） | 1 | −6 |
+| 线程数（进程树合计） | 169 | 28 | −141（−83.4%） |
+| 私有工作集（Working Set - Private） | 93.2 MB（93.1–95.8） | 27.1 MB（26.9–27.2） | **−66.1 MB（−70.9%）**，约为旧版 29% |
+| 提交内存（Private Bytes） | 139.5 MB | 33.3 MB | −106.2 MB（−76.1%） |
+| 工作集合计（Working Set） | 376.7 MB | 64.0 MB | −312.7 MB（−83.0%，合计值含共享页重复计数） |
+| 空闲 CPU（10 秒均值，占单核） | 0.16%（0.00%–0.47%） | 1.41%（0.94%–1.72%） | +1.25 个百分点（**新版更高**） |
+| 可执行文件大小 | 7,630,336 B（约 7.28 MiB） | 16,223,232 B（约 15.47 MiB） | +8,592,896 B（约 2.13×） |
+| 运行前提 | 需系统安装 WebView2 Runtime | 无额外运行时（Direct3D 11 + DirectWrite） | — |
+
+### 怎么解读
+
+- **启动更快，但快在「可交互」而不是「窗口出现」。** 旧版原生窗口约 0.15s 就出现，之后 WebView2 初始化、加载前端 bundle、React 首次渲染，直到约 0.91s 输入框才可用；新版约 0.44s 出现窗口时已经画好完整界面，约 0.52s 即可交互，不会先给一个空白或加载中的窗口。按「到可交互」算，新版快了约 0.39s（约 1.76×）。
+- **内存收益最大。** 常驻私有工作集从 93.2 MB 降到 27.1 MB（减少 70.9%，约为原来的 29%），提交内存从 139.5 MB 降到 33.3 MB；常驻进程从 7 个降到 1 个，线程从 169 降到 28。这是去掉 Chromium/WebView2 与 React 运行时后的直接结果。
+- **exe 体积变大。** 新版把渲染与文本栈（GPUI、Direct3D 11 / DirectWrite 相关依赖）编进单个可执行文件，约 15.47 MiB，是旧版 7.28 MiB 的约 2.13 倍；旧版则把大头放在系统共享的 WebView2 Runtime 里（本机该版本目录约 1.1 GB，但由多个应用共享，不应全算在旧版头上）。新版换来的是无需 WebView2、单文件即可运行的部署方式。
+- **空闲 CPU 是新版唯一明显退步的指标。** 窗口显示、无任何操作时，新版 10 秒平均占用单核约 1.41%（5 轮 0.94%–1.72%），旧版约 0.16%（0.00%–0.47%）。绝对差约 1.25 个百分点，电量敏感场景下值得留意；具体原因本轮未定位（可能与 GPUI 可见窗口的帧调度 / 重绘有关），留作后续优化项。
+- **发布速度不变。** 两版的 Jenkins 触发、排队、轮询、阶段提前放行、超时与重试逻辑来自同一份核心代码（原本的 Rust 后端抽到 `crates/core`，算法未改），轮询频率由环境配置决定。因此一次发布要等多久仍取决于 Jenkins 构建本身；本轮没有发现、也不应预期「发布更快」的收益，收益在启动、常驻内存和界面实现上。
+- **没有量化的项目：** 冷启动（清空文件缓存或重启后）、长时间运行或大量并发任务时的内存曲线与 CPU、点击 / 切页 / 滚动等交互延迟、GPU 显存与占用、安装包体积（现在不产出安装器）。这些不包含在上表结论内。
+
+### 如何复现
+
+```bash
+# 1. 在临时 worktree 构建旧版（main 分支）
+git worktree add ../jbt-tauri-bench main
+cd ../jbt-tauri-bench
+pnpm install --frozen-lockfile
+pnpm tauri build --no-bundle
+# 旧版产物：src-tauri/target/release/multiple-jenkins-build-pipeline-tool.exe
+
+# 2. 回到主仓库构建新版
+cargo build --release -p jenkins-pipeline-app
+# 新版产物：target/release/jenkins-pipeline-tool.exe
+```
+
+把测试机的 `%APPDATA%\com.muedsa.multiple-jenkins-build-pipeline-tool\config.json` 临时备份并替换为上述 4 环境 / 60 服务的合成配置（JSON 字段见「开发」与配置相关说明），用同一套测量脚本分别启动两个 exe 各 6 次（1 次热身 + 5 次记录），测完还原原配置即可。测量脚本是本轮的一次性工具，未收入仓库；判定就绪与内存 / CPU 的采集口径见上面的「测试环境与口径」。
 
 ---
 
 ## 界面长什么样
 
-单窗口、两个页签，没有路由，切换只是一个 `useState`：
+单窗口、两个页签，都集中在 GPUI 根视图 `AppView` 里，切换只是改一个页签状态：
 
 | 页签 | 内容 |
 | --- | --- |
@@ -43,9 +100,9 @@ pnpm tauri build      # 打包安装包
 - 标题栏副标题显示当前环境链（如 `dev → sit → uat → prod`），还没配时显示「还没配置流水线环境」。
 - 缺配置时，发布页顶部会列出具体缺什么（地址 / 用户名 / API Token）并给一个「去设置」快捷按钮；
   设置页签上有个琥珀色圆点提示「还有配置未完成」。
-- 窗口默认 1220×820，最小 900×620；宽度收到 900px（也就是最小宽度）时，两栏布局自动塌成一栏。
-  深色配色写死在 `App.css`，没有主题开关，也没有多语言（文案全是硬编码中文）。
-- 队列全部跑完且卡片非空时，底部会浮出一条汇总栏（`队列已全部完成` / `队列已完成，N 个任务失败`）。
+- 窗口默认 1220×820，最小 900×620；窗口窄于 900px 时两栏布局塌成一栏（窗口最小宽度就是 900px，正常使用碰不到）。
+- 深色配色写死在 `crates/app/src/theme.rs`，没有主题开关，也没有多语言（文案全是硬编码中文）。
+- 队列全部跑完且卡片非空时，窗口底部会出现一条汇总栏（`队列已全部完成` / `队列已完成，N 个任务失败`）。
 
 ---
 
@@ -67,11 +124,11 @@ pnpm tauri build      # 打包安装包
 | 本级失败后中止整条流水线（不勾选时，后面环境会继续发布） | 默认不勾选 |
 | 命中此阶段即算本级成功（忽略后续 stage） | 留空表示按整条构建结果判定，见「执行逻辑」一节 |
 
-- **↑ ↓** 调整顺序（数组顺序就是执行顺序），**✕** 删除该环境（有原生 confirm）。
-- 点 **保存** 落盘；点 **测试连接** 会显示一行结果，成功时把 Jenkins 版本一起写进那句话里，
+- **↑ ↓** 调整顺序（数组顺序就是执行顺序），**✕** 删除该环境（弹确认框）。
+- 点 **保存** 落盘；点 **测试连接** 会异步探测并显示一行结果，成功时把 Jenkins 版本一起写进那句话里，
   顺便核对版本；**清除 Token** 只在已存有 Token 时出现。
 - Token 是在保存环境**之前**先写入凭据管理器的（输入框非空即写）。
-- 折叠标题上会显示 `已存 Token` / `未存 Token`，开了中止则多一个 `失败即中止` 标签。
+- 折叠标题上会显示 `已存 Token` / `未存 Token`，开了中止则多一个 `失败即中止` 标签，填了阶段名则多一个 `阶段放行：xxx` 标签。
 
 ### Token 存在哪里
 
@@ -89,6 +146,8 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 ```
 %APPDATA%\com.muedsa.multiple-jenkins-build-pipeline-tool\config.json
 ```
+
+目录和文件名与旧版 Tauri 实现完全一致，升级到 GPUI 版后原有配置可直接沿用。
 
 - 内容是美化过的 JSON，写入走「先写 `config.json.tmp` 再 rename」，避免半截文件。
 - **文件缺失或解析不出来时静默回退到默认配置**（`dev` + `test` 两个空环境、空服务清单、默认文案），
@@ -130,7 +189,7 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
   支持文件夹型 Job，用 `/` 分层即可，例如 `team-a/order-service`。
 - 如果 Job 需要参数，点行尾 **✎** 打开编辑弹窗加「参数名 / 参数值」。带了参数的服务在列表里
   标一个 `参数 n`，触发时会带上表单值。
-- 点 **★** 标为常用，之后勾「只看常用」快速筛出来；**✕** 删除（原生 confirm）。
+- 点 **★** 标为常用，之后勾「只看常用」快速筛出来；**✕** 删除（弹确认框）。
 - 勾选支持搜索框过滤、`全选当前`（只选筛出来的）和 `清空`；面板标题实时显示 `已选 n / m`。
 - 每次入队都会把这次勾选记进配置（`lastSelection`），下次打开自动回填；如果记下的服务后来被删了，
   就退回勾选全部「常用」项。
@@ -143,9 +202,8 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 
 - **入队即开跑，全部并行**：每个服务一个协程，入队瞬间全部启动，互不等待。
 - **任务内部逐级串行**：沿 `dev → sit → uat → prod` 依次推进，上一级成功才进下一级。
-- **卡片状态**：`等待` / `排队中` / `执行中` / `成功` / `失败` / `已跳过` / `已取消`
-  （`执行中` 带小转圈）。每一级单独一行，有自己的状态、构建号 `#42`、耗时和
-  `日志 ↗`（用系统浏览器打开该次构建页面）。
+- **卡片状态**：`等待` / `排队中` / `执行中` / `成功` / `失败` / `已跳过` / `已取消`。
+  每一级单独一行，有自己的状态、构建号 `#42`、耗时和 `日志 ↗`（用系统浏览器打开该次构建页面）。
 - **某一级失败的默认行为**：只把该级标为失败，**后面的环境继续发布**。
 - **勾了「本级失败后中止整条流水线」**：该级失败后，它后面所有级都标 `已跳过`，
   理由写「上一级 X 未成功且设为失败即中止，故跳过本级」。判定用的是**刚跑完那一级**的开关。
@@ -156,7 +214,7 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
   阶段名旁边是它自己的耗时。
 - **命中即放行（环境上填了 stage 名时）**：该阶段一旦成功，本级直接算 `成功` 并开始下一个环境的
   构建，**不等它后面的阶段跑完** —— 典型用法是 Jenkinsfile 里 `Deploy` 之后还有推送通知、
-  清理workspace 之类不关心成败的收尾阶段。此时：
+  清理 workspace 之类不关心成败的收尾阶段。此时：
   - 卡片上会标「按阶段「Deploy」提前放行」，耗时记的是**我们实际等了的时长**，不是 Jenkins 的构建时长；
   - 阶段名匹配不区分大小写、两侧空格会被忽略，只有状态为 `SUCCESS` 才算命中；
   - **Jenkins 上那条构建不会被中断**，它会自己跑完，工具只是不再看它；
@@ -171,13 +229,13 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
   缺用户名、没存 Token）都会让整批拒绝入队**，并提示「请在「设置」中补全「X」环境信息」，
   而不是跑到那一级才失败。
 - **配置在入队那一刻冻结**：环境链、参数、通知文案都拷进任务里，跑到一半改设置不影响已入队的任务。
-- **日志**：右侧「日志」面板按 `queue-event` 增量追加，显示时间和内容（事件里还带级别与所属
-  任务 id，级别用于着色，任务 id 界面上不显示），可关「自动滚动」。
+- **日志**：右侧「日志」面板按增量事件追加，显示时间和内容（事件里还带级别与所属任务 id，
+  级别用于着色，任务 id 界面上不显示），可关「自动滚动」。
   日志和队列状态**都只在内存里**，不落盘、没有条数上限，重启程序即清空。
 
 ### 通知
 
-**每个任务跑完各自弹一次**，文案里带服务名和它自己的结果，不会等整批结束才提醒。
+**每个任务跑完各自弹一次**（Windows 系统 Toast），文案里带服务名和它自己的结果，不会等整批结束才提醒。
 三种结果各有一套标题+内容（`成功` / `失败` / `被取消`），默认值：
 
 | 结果 | 默认标题 | 默认内容 |
@@ -187,10 +245,14 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 | 被取消 | `⊘ {{serviceName}} 已取消` | `任务被手动取消，停在 {{failedStage}}（耗时 {{duration}}）` |
 
 - 「存在失败时使用另一套文案」这个开关**只管失败**那套；被取消的文案始终生效。
+- 三套文案（成功、失败、取消）在设置页里都能编辑；取消那套以前隐藏在前端类型之外，GPUI 版补上了编辑入口。
 - 标题或内容被清空时，后端会兜底成 `发布全部完成` / `发布存在失败` / `任务已取消`
   加一句「成功 N 个，失败 M 个」，不会弹出空白通知。
 - 已结束的任务卡片上有 `↻`，可以单独重发它的通知（通知内容会随任务留着）。
-- 通知发送失败**不会**影响发布结果，也只是静默（不会弹错误框）。程序启动时会请求通知权限。
+- 通知发送失败**不会**影响发布结果，也只是静默（不会弹错误框）。
+- Windows 上通过 GPUI 的 `App::show_system_notification` 发 Toast，启动时用 `App::set_app_identity`
+  设置了 `com.muedsa.multiple-jenkins-build-pipeline-tool` / `Jenkins 发布管道` 作为应用标识；
+  每个任务用独立 tag，避免后一条把前一条覆盖掉。
 
 ### 通知文案变量
 
@@ -212,33 +274,33 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 
 - 设置页点变量标签会把占位符**追加到「成功内容」末尾**（不会插到标题或失败文案里），
   需要放到别处就手动粘。
-- 预览是防抖 150ms 的实时预览，用的是写死的示例数据（3 个服务、2 成功 1 失败、
-  `dev → sit → prod`、耗时 `6分12秒`），并且**总是同时渲染成功和失败两条**，好让你一眼比两边。
+- 预览每次改动都会用写死的示例数据（3 个服务、2 成功 1 失败、
+  `dev → sit → prod`、耗时 `6分12秒`）实时重算，并且**总是同时渲染成功和失败两条**，好让你一眼比两边。
 - 写错的变量名会**原样保留**（连 `{{}}` 一起显示），方便一眼看出拼错了，而不是被悄悄替换成空白。
 
 ### 托盘、窗口与单实例
 
-程序常驻托盘，**点窗口右上角的关闭按钮只会最小化到托盘，不会退出** ——
+程序常驻托盘，**点窗口右上角的关闭按钮只会隐藏到托盘，不会退出** ——
 发布可能还在跑，误点关闭不该把程序杀掉。
 
 | 操作 | 效果 |
 | --- | --- |
 | 点窗口关闭按钮 | 隐藏到托盘，程序继续在后台跑（发布不受影响） |
-| 左键单击托盘图标 | 把窗口重新显示到前台（只在左键抬起时触发，避免弹两次） |
+| 左键单击托盘图标 | 把窗口重新显示到前台 |
 | 右键单击托盘图标 | 弹出菜单：显示主窗口 / 退出程序 |
 | 菜单里选「退出程序」 | 真正退出 |
 | 程序已在跑时再次启动 | 新进程立刻退出，把已有窗口唤回前台 |
 
-托盘图标悬停提示为「Jenkins 发布管道」。托盘建不起来不致命，只记一条日志继续跑。
+托盘图标悬停提示为「Jenkins 发布管道」。托盘在独立线程里用 Win32 `Shell_NotifyIcon` 创建隐藏窗口实现，
+建不起来不致命，只往 stderr 记一条日志继续跑；资源管理器重启后会自动重新挂上图标。
 
-**程序只允许一个实例**，由 `tauri-plugin-single-instance` 实现（桌面三平台，移动端不装）。
-第二个进程把命令行参数和当前工作目录交给第一个进程后自行退出；第一个实例唤回主窗口
-并在 stderr 日志里记下转发过来的参数。重复双击图标不会开出第二个程序，
-也不会让同一批服务被发布两次。
-
-互斥的键是 `tauri.conf.json` 里的 identifier（`com.muedsa.multiple-jenkins-build-pipeline-tool`），
-**不是 exe 路径** —— `pnpm tauri dev` 起的那份和已安装的副本算同一个程序，后启动的照样会被拦掉。
+**程序只允许一个实例**，由命名互斥量 `Local\com.muedsa.multiple-jenkins-build-pipeline-tool.instance` 实现；
+第二个进程打开命名事件通知第一个实例唤回窗口，并在 stderr 记下转发过来的参数与工作目录后退出。
+重复双击图标不会开出第二个程序，也不会让同一批服务被发布两次。互斥量按应用标识命名，
+**不是按 exe 路径** —— 开发和已构建的副本算同一个程序，后启动的照样会被拦掉。
 开发时要两份同时跑，只能先退掉另一份。
+
+托盘与单实例目前只在 Windows 上有实现；非 Windows 平台保留同名空实现，只保证代码可编译。
 
 ---
 
@@ -246,7 +308,7 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 
 用的都是标准 REST 接口，认证一律 **HTTP Basic（用户名 + API Token）**，每次请求都带。
 `{jobPath}` 是 Job 名按 `/` 拆开、每段前面加 `job/` 拼出来的，所以
-`team-a/order-service` → `job/team-a/job/order-service`；非 `A-Za-z0-9-_.~` 的字节按大写
+`team-a/order-service` → `job/team-a/order-service`；非 `A-Za-z0-9-_.~` 的字节按大写
 百分号转义，空格和中文名都能过。
 
 | 用途 | 请求 |
@@ -291,56 +353,61 @@ Windows 凭据」）。一个环境一条，`用户名` 就是环境名，条目
 ## 开发
 
 ```
-src/                      前端（React + TS，无路由 / 无状态库 / 无 i18n）
-  main.tsx                StrictMode 挂载
-  App.tsx                 两个页签、queue-event 订阅、通知权限申请、就绪检查
-  api.ts                  对 Tauri 命令的封装（后端注册 25 个，这里封了 23 个）
-  types.ts                与后端一一对应的 camelCase 类型、状态标签、耗时格式化
-  App.css                 深色主题、卡片与徽章配色
-  components/
-    ServicePicker.tsx     服务列表：搜索 / 只看常用 / 全选 / 手动批量输入
-    RemoteServicePicker.tsx 从 Jenkins 拉真实 Job 的勾选弹窗（本地过滤，上限 200 条）
-    ServiceModal.tsx      编辑服务：常用标记 + 构建参数
-    RunBoard.tsx          任务卡片：逐级状态、构建号、耗时、⊘ 取消 / ↻ 重发通知
-    SettingsPage.tsx      流水线环境 + 通知文案 + 使用说明
-src-tauri/src/
-  main.rs                 进程入口（release 下不分配控制台窗口）
-  lib.rs                  命令注册、全局状态、插件装配（单实例 / opener / notification）
-  config.rs               配置读写（JSON，不含 token）、v1→v2 迁移、规范化
-  secret.rs               API Token 存取（Windows 凭据管理器）
-  jenkins.rs              Jenkins REST 客户端：触发、排队解析、状态轮询、错误分类
-  queue.rs                发布队列：并行任务、逐级推进、queue-event 事件推送、日志
-  notify.rs               模板渲染 + 系统通知发送
-  tray.rs                 系统托盘：关闭最小化、托盘菜单退出、唤窗
-src-tauri/capabilities/
-  default.json            仅 main 窗口：core:default、opener:default、notification:default
-src-tauri/tests/
-  jenkins_integration.rs  对着内置假 Jenkins 跑的集成测试
-tools/icons/              图标源文件（DSL + 各尺寸 PNG）与渲染脚本
+Cargo.toml / Cargo.lock             Cargo 工作区（crates/core、crates/app）
+crates/core/                        与 GUI 无关的核心库 jenkins-pipeline-core
+  src/lib.rs
+  src/config.rs                     配置读写（JSON，不含 token）、v1→v2 迁移、规范化
+  src/secret.rs                     API Token 存取（Windows 凭据管理器）
+  src/jenkins.rs                    Jenkins REST 客户端：触发、排队解析、状态轮询、错误分类
+  src/queue.rs                      发布队列：并行任务、逐级推进、QueueEvent 事件、日志
+  src/notify.rs                     模板渲染、预览与耗时格式化（核心层不直接发通知）
+  tests/jenkins_integration.rs      对着内置假 Jenkins 跑的集成测试
+crates/app/                         GPUI 桌面应用 jenkins-pipeline-app（bin: jenkins-pipeline-tool）
+  build.rs                          Windows 资源嵌入（exe 图标）
+  assets/icon.ico / icon.png        应用图标（icon.ico 同时供托盘与 exe 资源使用）
+  assets/app.rc                     把 icon.ico 作为资源 ID 1 编进 exe
+  src/main.rs                       入口：单实例、托盘线程、GPUI 应用与窗口
+  src/backend.rs                    ConfigStore / QueueRegistry 的应用层封装与事件通道
+  src/platform.rs                   Windows 托盘、单实例、主窗口隐藏 / 唤回
+  src/theme.rs                      深色配色与 gpui-component 主题覆盖
+  src/widgets.rs                    按钮、输入框、徽章、勾选框等通用控件
+  src/app_view.rs                   根视图状态、操作处理、异步事件循环与整体布局
+  src/app_view/picker.rs            顶栏、提示条、服务选择器、开始按钮
+  src/app_view/board.rs             队列卡片、日志面板、底部完成汇总条
+  src/app_view/settings_ui.rs       流水线环境表单、通知模板与预览、使用说明
+  src/app_view/modals.rs            服务编辑、远程 Job 选择、删除确认弹窗
+tools/icons/                        图标源文件（DSL + 各尺寸 PNG）与渲染脚本
 ```
 
-前后端约定：
+分层与约定：
 
-- 类型字段一律 camelCase，和后端 `#[serde(rename_all = "camelCase")]` 对齐；
-  命令参数也是 camelCase（`taskId`、`originalName`、`pollIntervalSecs`）。
-- 队列是**推送驱动**的：后端每次状态变化 `emit("queue-event", { seq, logs, queue })`，
-  快照整体重发、日志只发增量，前端按 `seq` 丢弃乱序事件；
-  窗口重新获得焦点时再补一次 `queue_status`，防止最小化期间漏事件。**没有定时器轮询。**
-- 任务级和每一级共用同一套状态枚举 `pending|queued|running|success|failed|skipped|cancelled`。
-- 时间戳是后端就格式化好的字符串，前端原样显示；耗时用 `humanizeDuration`，
-  前后端两份实现保持一致（`1小时2分5秒` / `3分12秒` / `45秒`）。
-- 打包配置里 `csp: null`（不启用 CSP），发布前若要收紧需自行加。
+- **核心层不依赖任何 GUI 框架**：`ConfigStore`、`JenkinsClient`、`QueueRegistry`、模板渲染都可以单独测试。
+  队列通过 `Sink` trait 向外发 `QueueEvent { seq, logs, queue }` 与 `NotificationContent`，
+  真实接口层的 `UiSink` 把两者塞进 `async_channel`。
+- **界面层直接持有核心对象**：`Backend` 封装 `ConfigStore` 与 `QueueRegistry`，并维护一个 Tokio 运行时；
+  网络请求（`spawn_probe` / `spawn_list_jobs`）和入队任务都在这个运行时里跑，结果以 `AppEvent` 发回界面线程。
+  `AppView` 启动时用 `cx.spawn` 起一个前台事件循环，收到队列事件按 `seq` 丢弃旧事件、追加日志、触发重绘；
+  收到通知事件就调用 GPUI 的 `show_system_notification`。**界面没有定时器轮询。**
+- **GPUI 状态集中在一个根实体**：所有页面状态和表单的 `Entity<InputState>` / `Entity<TextareaState>` 都在
+  `AppView` 里，点击回调直接修改自身字段；输入框用 `gpui-component` 的 `Input` / `Textarea`（自定义深色外框），
+  保留中文输入法与选区能力。样式用 GPUI 的 `Div` 拼出来，不引入外部 CSS。
+- **系统能力**：打开构建页面用 GPUI 的 `App::open_url`；Toast 用 GPUI 的 `App::show_system_notification`；
+  托盘、单实例、关闭隐藏与唤回窗口在 `platform.rs` 里直接调用 `windows-sys` 的 Win32 API。
+- 类型字段一律 camelCase，和核心层的 `#[serde(rename_all = "camelCase")]` 对齐；
+  耗时用 `humanize_duration` 格式化（`1小时2分5秒` / `3分12秒` / `45秒`）。
+- 配置目录和旧版保持一致：`%APPDATA%\com.muedsa.multiple-jenkins-build-pipeline-tool\config.json`。
 
 跑测试：
 
 ```bash
-cd src-tauri
-cargo test
+cargo test --workspace
 ```
 
-集成测试自己起一个 `127.0.0.1:0` 的假 Jenkins，覆盖触发、排队、轮询、成功 / 失败 / 不稳定、
+`crates/core` 的 38 个单元测试 + 19 个集成测试覆盖配置迁移、通知模板、队列状态与独立取消、
+以及对着 `127.0.0.1:0` 假 Jenkins 的触发、排队、轮询、成功 / 失败 / 不稳定、
 401、404、队列超时、`Location` 相对路径补全、文件夹递归、参数化 Job 的 400 回退、
-以及地址/用户名/token 缺失的本地校验。
+以及地址/用户名/token 缺失的本地校验；`crates/app` 另有 5 个后端桥接测试（服务排序与重命名、
+环境增删改排、入队前校验、模板预览），用临时目录、不碰真实凭据。
 
 其中需要往**真实**系统凭据管理器写测试 token 的用例**默认跳过**（不想在你的凭据里留东西）。
 要连这些一起跑，**必须单线程**，且需要显式打开开关：
@@ -361,36 +428,28 @@ $env:JENKINS_TOOL_KEYRING_TESTS = "1"; cargo test -- --test-threads=1
 
 测试用的条目名一律以 `inttest-` 开头，跑完自行清理。
 
-本地跑法：`pnpm tauri dev`（Vite 固定 1420，`strictPort`，HMR 端口 1421 仅在设置了
-`TAURI_DEV_HOST` 时启用；Vite 会忽略 `src-tauri/` 的文件变化）。
+本地跑法：`cargo run -p jenkins-pipeline-app`（debug 会带控制台看 stderr 日志；release 则不弹控制台）。
 
 ### 应用图标
 
 图标源文件在 `tools/icons/`（Snapshot DSL + 各尺寸 PNG），设计说明见该目录下的 README。
 
-`src-tauri/icons/` 里**每个尺寸都用手调的原图**，而不是从 512 主图自动缩放 ——
-小尺寸下等比缩放会把箭杆缩进箭翼里、箭头糊成一团，所以 16 / 24 / 32 / 48px 是各自独立设计的。
-组装方式：
+GPUI 版使用 `crates/app/assets/icon.ico`：
+
+- exe 图标由 `crates/app/build.rs` 调用 `embed-resource` 把 `assets/app.rc`（`1 ICON "assets/icon.ico"`）
+  编进资源表，资源管理器与任务栏直接显示；
+- 托盘图标在 `platform.rs` 里读取内嵌的 `icon.ico` 字节，用 `CreateIconFromResourceEx` 建图标，失败时退回 exe 资源。
+
+`icon.ico` 沿用了旧版手工组装的 ico（每个尺寸是各自设计的原图）：
 
 | ico 档位 | 来源 |
 | --- | --- |
 | 16 / 24 / 32 / 48 / 64 | `tools/icons/release-pipeline-<尺寸>.png` 原图 |
 | 256 | 512 主图 LANCZOS 缩一半（Windows 用 PNG 压缩存这一档） |
 
-`icon.png` 用 512 主图，`32x32.png` / `128x128.png` 用手调原图，
-`128x128@2x.png` 与 Windows Store 系列由 512 主图缩放。
-
-改了图标后重新生成：
-
-```bash
-# 1) 重新渲染各尺寸 PNG（需要 Snapshot 服务）
-powershell -File tools/icons/build-all.ps1
-# 2) 按上表重新组装 src-tauri/icons（含多尺寸 icon.ico）
-```
-
-图标经 `.rc` 编译进 exe，改完必须重新构建才会生效。Windows 还会缓存 exe 图标，
-看不到变化时把 exe 挪个目录或重启资源管理器即可。
-托盘图标复用应用主图标（`default_window_icon`），左键唤窗、右键弹菜单。
+小尺寸下等比缩放会把箭杆缩进箭翼里、箭头糊成一团，所以不要偷懒只放一张大图让 Windows 缩放。
+改了图标后，按上表重新组装 `crates/app/assets/icon.ico` 覆盖即可；`build.rs` 会跟踪资源变更并重新编译。
+Windows 还会缓存 exe 图标，看不到变化时把 exe 挪个目录或重启资源管理器。
 
 ---
 
@@ -412,6 +471,6 @@ powershell -File tools/icons/build-all.ps1
 - 通知权限被拒或发送失败都是静默的，不会提示，也不会影响发布结论。
 - 通知变量渲染器实际支持 14 个占位符，但设置页的变量标签只列出 11 个
   （`serviceName` / `reachedStage` / `failedStage` 没有标签，手写可用）。
-- 两处**界面文案已过期**（不影响功能）：服务清单为空时提示的「＋ 添加服务」按钮并不存在
-  （真实按钮是「＋ 手动输入」）；设置页「使用说明」最后一条写的「开始发布」，实际按钮叫
-  「加入队列」。
+- 托盘与单实例只有 Windows 实现；界面在非 Windows 平台可编译但平台集成是空实现。
+- 构建产物是单个便携 exe（`target/release/jenkins-pipeline-tool.exe`），不再生成 MSI / NSIS 安装器；
+  需要分发时直接拷贝 exe 即可，CI 也是上传 / 附加这个文件。

@@ -1,0 +1,33 @@
+[package]
+name = "jenkins-pipeline-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "多 Jenkins 发布管道工具（GPUI 桌面界面）"
+
+[[bin]]
+name = "jenkins-pipeline-tool"
+path = "src/main.rs"
+
+[dependencies]
+jenkins-pipeline-core = { path = "../core" }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+chrono.workspace = true
+async-channel = "2"
+raw-window-handle = "0.6"
+
+[build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
